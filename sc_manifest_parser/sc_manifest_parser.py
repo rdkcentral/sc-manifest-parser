@@ -129,11 +129,79 @@ class ProjectElementInterface(ManifestElementInterface):
 
         return None
 
+class SubmanifestElementInterface(ManifestElementInterface):
+    """Extends the ManifestElementInterface to resolve the optional attributes of
+    <submanifest.../> elements the way repo does.
+
+    The element describes another manifest repo, checked out by repo as a child of this
+    one. It does not give the location of a manifest file on disk.
+    """
+    @property
+    def revision(self) -> str:
+        """Revision of the submanifest's manifest repo. Falls back to the submanifest's
+        name and not, as projects do, to the revision of the <default> element.
+        """
+        return self._element.attrib.get('revision') or self._element.attrib['name']
+
+    @property
+    def path(self) -> str:
+        """Directory the submanifest is checked out in, relative to its parent manifest's."""
+        return self._element.attrib.get('path') or self.revision.split('/')[-1]
+
+    @property
+    def manifest_name(self) -> str:
+        """Manifest file to use in the submanifest's manifest repo."""
+        return self._element.attrib.get('manifest-name') or 'default.xml'
+
+    def load(self) -> "ScManifest | None":
+        """Load the submanifest as it is checked out, which may not be at self.revision.
+
+        Raises:
+            ValueError: If the parent manifest wasn't loaded with ScManifest.from_repo_root.
+
+        Returns:
+            ScManifest | None: The submanifest, None if repo has not checked it out.
+        """
+        parent = self._manifest
+        if parent._submanifests_dir is None:
+            raise ValueError("Submanifests can only be loaded using ScManifest.from_repo_root!")
+
+        client_dir = parent._submanifests_dir / self.path
+        if not (client_dir / 'manifest.xml').exists():
+            return None
+        return ScManifest._from_client_dir(
+            client_dir,
+            checkout_dir=parent.checkout_dir / self.path,
+            submanifests_dir=client_dir)
+
+    def __setattr__(self, name: str, value: str):
+        super().__setattr__(self._attribute_name(name), value)
+
+    def __delattr__(self, name: str):
+        super().__delattr__(self._attribute_name(name))
+
+    @staticmethod
+    def _attribute_name(name: str) -> str:
+        """The xml attribute is manifest-name, which is not a valid python name."""
+        return 'manifest-name' if name == 'manifest_name' else name
+
 class ScManifest:
-    """Represents an sc manifest."""
+    """Represents an sc manifest.
+
+    Attributes:
+        checkout_dir (Path | None): Directory that project paths are relative to.
+        manifests_dir (Path | None): Git repo the manifest is in.
+        manifest_name (str | None): The manifest's file, relative to manifests_dir.
+
+    These are only set on manifests from a repo client, see from_repo_root.
+    """
     def __init__(self, manifest_path: str | Path):
         self.manifests: dict[Path, etree._ElementTree] = {}
         self._manifest_dir = Path(manifest_path).parent
+        self.checkout_dir: Path | None = None
+        self.manifests_dir: Path | None = None
+        self.manifest_name: str | None = None
+        self._submanifests_dir: Path | None = None
         manifest_path = Path(manifest_path)
         if not manifest_path.exists():
             raise FileNotFoundError(
@@ -164,9 +232,34 @@ class ScManifest:
         Returns:
             ScManifest: The manifest supplying the repo project.
         """
-        manifest_xml = Path(repo_root) / 'manifest.xml'
+        repo_root = Path(repo_root)
+        return cls._from_client_dir(
+            repo_root,
+            checkout_dir=repo_root.parent,
+            submanifests_dir=repo_root / 'submanifests')
+
+    @classmethod
+    def _from_client_dir(
+            cls, client_dir: Path, checkout_dir: Path, submanifests_dir: Path) -> "ScManifest":
+        """Load the manifest from the directory repo keeps its manifest.xml in. This is .repo,
+        or for submanifests .repo/submanifests/<path from the top of the repo client>.
+
+        repo generates a manifest.xml that includes the real manifest for submanifests too,
+        naming the file that is checked out.
+        """
+        manifests_dir = client_dir / 'manifests'
+        manifest_name = cls._get_client_manifest_name(client_dir / 'manifest.xml')
+        manifest = cls(manifests_dir / manifest_name)
+        manifest.checkout_dir = checkout_dir
+        manifest.manifests_dir = manifests_dir
+        manifest.manifest_name = manifest_name
+        manifest._submanifests_dir = submanifests_dir
+        return manifest
+
+    @staticmethod
+    def _get_client_manifest_name(manifest_xml: Path) -> str:
         if manifest_xml.is_symlink():
-            return cls(repo_root / manifest_xml.readlink())
+            return str(manifest_xml.readlink().relative_to('manifests'))
         else:
             root = etree.parse(manifest_xml).getroot()
             included = root.findall('include')
@@ -175,7 +268,7 @@ class ScManifest:
                     "Incorrect number of included manifests in " + str(manifest_xml) +
                     f"! Should be one but is {len(included)}"
                 )
-            return cls(manifest_xml.parent / 'manifests' / included[0].attrib['name'])
+            return included[0].attrib['name']
 
     @property
     def remotes(self) -> list[ManifestElementInterface]:
@@ -211,9 +304,19 @@ class ScManifest:
         return ManifestElementInterface(git_flow[0], self) if len(git_flow) != 0 else None
 
     @property
-    def submanifests(self) -> list["ScManifest"]:
-        subman_elems = self._find_all('submanifest')
-        return [ScManifest(self._manifest_dir / sub.get('path')) for sub in subman_elems]
+    def submanifests(self) -> list[SubmanifestElementInterface]:
+        """Get the submanifests declared in this manifest, not those nested inside them."""
+        return [SubmanifestElementInterface(sub, self) for
+                sub in self._find_all('submanifest')]
+
+    def load_submanifests(self) -> list["ScManifest"]:
+        """Load all submanifests repo has checked out, including nested ones."""
+        loaded = []
+        for submanifest in self.submanifests:
+            manifest = submanifest.load()
+            if manifest is not None:
+                loaded.extend([manifest, *manifest.load_submanifests()])
+        return loaded
 
     def get_default_value(self, name: str) -> str | None:
         return self._default.get(name) if self._default is not None else None
