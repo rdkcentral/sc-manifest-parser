@@ -96,13 +96,15 @@ class LoadSubmanifestTester(unittest.TestCase):
 
     def test_from_repo_root_symlink(self):
         manifest_xml = self.repo_root / "manifest.xml"
-        manifest_xml.unlink()
-        manifest_xml.symlink_to("manifests/dir/outer.xml")
+        for target in ["manifests/dir/outer.xml", self.repo_root / "manifests/dir/outer.xml"]:
+            with self.subTest(target=target):
+                manifest_xml.unlink()
+                manifest_xml.symlink_to(target)
 
-        manifest = ScManifest.from_repo_root(str(self.repo_root))
+                manifest = ScManifest.from_repo_root(str(self.repo_root))
 
-        self.assertEqual(manifest.manifest_name, "dir/outer.xml")
-        self.assertEqual(manifest.projects[0].name, "outer")
+                self.assertEqual(manifest.manifest_name, "dir/outer.xml")
+                self.assertEqual(manifest.projects[0].name, "outer")
 
     def test_load(self):
         a, not_checked_out = ScManifest.from_repo_root(self.repo_root).submanifests

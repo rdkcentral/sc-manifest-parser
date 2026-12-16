@@ -258,17 +258,19 @@ class ScManifest:
 
     @staticmethod
     def _get_client_manifest_name(manifest_xml: Path) -> str:
+        # repo versions before 2.4 made manifest.xml a symlink to the manifest
         if manifest_xml.is_symlink():
-            return str(manifest_xml.readlink().relative_to('manifests'))
-        else:
-            root = etree.parse(manifest_xml).getroot()
-            included = root.findall('include')
-            if len(included) != 1:
-                raise ValueError(
-                    "Incorrect number of included manifests in " + str(manifest_xml) +
-                    f"! Should be one but is {len(included)}"
-                )
-            return included[0].attrib['name']
+            manifests_dir = (manifest_xml.parent / 'manifests').resolve()
+            return str(manifest_xml.resolve().relative_to(manifests_dir))
+
+        root = etree.parse(manifest_xml).getroot()
+        included = root.findall('include')
+        if len(included) != 1:
+            raise ValueError(
+                "Incorrect number of included manifests in " + str(manifest_xml) +
+                f"! Should be one but is {len(included)}"
+            )
+        return included[0].attrib['name']
 
     @property
     def remotes(self) -> list[ManifestElementInterface]:
