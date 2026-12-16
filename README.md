@@ -50,6 +50,29 @@ The attributes in the xml are the ManifestElementInterfaces attributes:
 - project.path == "ex_path"
 - project.revision == "02c940338192e4ff930abd63ac44d3e737f78287"
 
+### Submanifests
+
+`manifest.submanifests` gives the `<submanifest>` elements declared in the manifest. Attributes
+that are not set are resolved the way repo does:
+
+- submanifest.revision defaults to the submanifest's name
+- submanifest.path defaults to the last component of the revision
+- submanifest.manifest_name (`manifest-name` in the xml) defaults to "default.xml"
+
+If the manifest came from `ScManifest.from_repo_root`, the submanifests can be loaded as manifests:
+
+```python
+# None if repo has not checked the submanifest out
+sub_manifest = manifest.submanifests[0].load()
+
+# All that are checked out, including those nested in other submanifests
+for sub_manifest in manifest.load_submanifests():
+    for proj in sub_manifest.projects:
+        print(sub_manifest.checkout_dir / proj.path)
+```
+
+They are loaded as they are checked out, which may not be at submanifest.revision.
+
 ### Modify Attributes
 
 - Change value: `project.name = "new_name.git"`
